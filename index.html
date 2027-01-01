@@ -1,0 +1,165 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<meta name="theme-color" content="#bfe3f2">
+<title>Windgarten</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #bfe3f2; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; touch-action: none; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+const cv = document.getElementById('c'), g = cv.getContext('2d');
+const TAU = Math.PI * 2, SLOTS = 6, LIVES = 8;
+const PETALS = ['#ff7aa2', '#ffb347', '#b388ff', '#ff6f61', '#fff176'];
+let W, H, groundY, slotW;
+function resize() {
+  const d = window.devicePixelRatio || 1;
+  W = innerWidth; H = innerHeight;
+  cv.width = W * d; cv.height = H * d;
+  g.setTransform(d, 0, 0, d, 0, 0);
+  groundY = H * 0.88; slotW = W / SLOTS;
+}
+addEventListener('resize', resize); resize();
+
+let state = 'start', seeds, soil, flowers, gusts, score, lost, spawnT, elapsed;
+let best = +(localStorage.getItem('windgarten-best') || 0);
+function shuffleSoil() {
+  // immer genau drei der sechs Bodenstücke sind fruchtbar
+  const idx = [...Array(SLOTS).keys()].sort(() => Math.random() - 0.5).slice(0, 3);
+  soil = Array.from({ length: SLOTS }, (_, i) => idx.includes(i));
+}
+function start() {
+  seeds = []; flowers = []; gusts = []; score = 0; lost = 0; spawnT = 0; elapsed = 0;
+  shuffleSoil(); state = 'play';
+}
+let ptr = null;
+cv.addEventListener('pointerdown', e => {
+  e.preventDefault();
+  if (state !== 'play') { start(); return; }
+  ptr = { x: e.clientX, y: e.clientY, t: performance.now() };
+});
+cv.addEventListener('pointermove', e => {
+  if (!ptr || state !== 'play') return;
+  const now = performance.now(), dt = Math.max(8, now - ptr.t) / 1000;
+  const vx = (e.clientX - ptr.x) / dt, vy = (e.clientY - ptr.y) / dt;
+  const reach = Math.min(W, H) * 0.32;
+  for (const s of seeds) {
+    const d = Math.hypot(s.x - e.clientX, s.y - e.clientY);
+    if (d < reach) {                      // Wind wirkt umso stärker, je näher der Finger ist
+      const k = (1 - d / reach) * 0.09;
+      s.vx += vx * k; s.vy += vy * k * 0.5;
+    }
+  }
+  if (Math.hypot(vx, vy) > 150) gusts.push({ x: e.clientX, y: e.clientY, vx: vx * 0.25, vy: vy * 0.25, life: 0.5 });
+  ptr = { x: e.clientX, y: e.clientY, t: now };
+});
+addEventListener('pointerup', () => ptr = null);
+addEventListener('pointercancel', () => ptr = null);
+
+function land(s) {
+  const i = Math.max(0, Math.min(SLOTS - 1, Math.floor(s.x / slotW)));
+  if (soil[i]) {
+    score++;
+    flowers.push({ x: s.x, h: 0, max: 26 + Math.random() * 34, col: PETALS[Math.floor(Math.random() * PETALS.length)] });
+    if (flowers.length > 60) flowers.shift();
+    if (navigator.vibrate) navigator.vibrate(12);
+    if (score % 6 === 0) shuffleSoil();   // der Garten wandert
+  } else if (++lost >= LIVES) {
+    state = 'over';
+    if (score > best) { best = score; localStorage.setItem('windgarten-best', best); }
+  }
+}
+let last = performance.now();
+function frame(now) {
+  const dt = Math.min(0.05, (now - last) / 1000); last = now;
+  if (state === 'play') {
+    elapsed += dt; spawnT -= dt;
+    if (spawnT <= 0) {
+      spawnT = Math.max(0.7, 2.2 - elapsed * 0.012);
+      seeds.push({ x: W * (0.1 + 0.8 * Math.random()), y: -20, vx: 0, vy: 0, ph: Math.random() * TAU });
+    }
+    const fall = H * (0.075 + Math.min(0.05, elapsed * 0.0004));
+    for (const s of seeds) {
+      s.vx *= Math.pow(0.12, dt); s.vy *= Math.pow(0.12, dt);   // Luftwiderstand
+      const cap = W * 2.5, v = Math.hypot(s.vx, s.vy);
+      if (v > cap) { s.vx *= cap / v; s.vy *= cap / v; }
+      s.x += (s.vx + Math.sin(now / 700 + s.ph) * 18) * dt;
+      s.y += (s.vy + fall) * dt;
+      if (s.x < 8) { s.x = 8; s.vx = Math.abs(s.vx) * 0.5; }
+      if (s.x > W - 8) { s.x = W - 8; s.vx = -Math.abs(s.vx) * 0.5; }
+      if (s.y < -40) { s.y = -40; s.vy = 0; }
+    }
+    for (const s of seeds) if (s.y >= groundY) { s.dead = true; land(s); }
+    seeds = seeds.filter(s => !s.dead);
+  }
+  // Himmel
+  const sky = g.createLinearGradient(0, 0, 0, H);
+  sky.addColorStop(0, '#8fd0ec'); sky.addColorStop(1, '#e8f6e0');
+  g.fillStyle = sky; g.fillRect(0, 0, W, H);
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  if (state === 'start') {
+    g.fillStyle = '#2e5339';
+    g.font = `bold ${W * 0.11}px sans-serif`; g.fillText('Windgarten', W / 2, H * 0.38);
+    g.font = `${W * 0.045}px sans-serif`;
+    g.fillText('Wische, um Wind zu machen.', W / 2, H * 0.5);
+    g.fillText('Puste die Samen auf die dunkle Erde.', W / 2, H * 0.55);
+    g.fillText('Tippen zum Starten', W / 2, H * 0.66);
+  } else {
+    // Boden: dunkle Erde = fruchtbar, grauer Stein = verloren
+    for (let i = 0; i < SLOTS; i++) {
+      g.fillStyle = soil[i] ? '#5d4030' : '#a9adb0';
+      g.fillRect(i * slotW, groundY, slotW + 1, H - groundY);
+      if (soil[i]) { g.fillStyle = '#6fae5a'; g.fillRect(i * slotW, groundY, slotW + 1, 5); }
+    }
+    for (const f of flowers) {
+      f.h = Math.min(f.max, f.h + dt * 60);
+      g.strokeStyle = '#3f8a3a'; g.lineWidth = 3;
+      g.beginPath(); g.moveTo(f.x, groundY); g.lineTo(f.x, groundY - f.h); g.stroke();
+      if (f.h > 12) {
+        const r = 5 * (f.h / f.max);
+        g.fillStyle = f.col;
+        for (let k = 0; k < 5; k++) {
+          const a = k * TAU / 5;
+          g.beginPath(); g.arc(f.x + Math.cos(a) * r, groundY - f.h + Math.sin(a) * r, r, 0, TAU); g.fill();
+        }
+        g.fillStyle = '#fff8c4'; g.beginPath(); g.arc(f.x, groundY - f.h, r * 0.8, 0, TAU); g.fill();
+      }
+    }
+    for (const w of gusts) {
+      w.life -= dt; w.x += w.vx * dt; w.y += w.vy * dt;
+      g.strokeStyle = `rgba(255,255,255,${Math.max(0, w.life)})`; g.lineWidth = 2;
+      g.beginPath(); g.moveTo(w.x, w.y); g.lineTo(w.x - w.vx * 0.12, w.y - w.vy * 0.12); g.stroke();
+    }
+    gusts = gusts.filter(w => w.life > 0);
+    for (const s of seeds) {              // Pusteblumen-Schirmchen
+      g.strokeStyle = '#fff'; g.lineWidth = 1.5;
+      for (let k = -3; k <= 3; k++) {
+        g.beginPath(); g.moveTo(s.x, s.y);
+        g.lineTo(s.x + k * 4, s.y - 14 + Math.abs(k) * 1.5); g.stroke();
+      }
+      g.fillStyle = '#6b4a2b'; g.beginPath(); g.ellipse(s.x, s.y + 3, 2.5, 5, 0, 0, TAU); g.fill();
+    }
+    g.fillStyle = '#2e5339';
+    g.font = `bold ${W * 0.09}px sans-serif`; g.fillText(score, W / 2, H * 0.08);
+    g.font = `${W * 0.04}px sans-serif`;
+    g.fillText('Samen übrig: ' + (LIVES - lost), W / 2, H * 0.135);
+    if (state === 'over') {
+      g.fillStyle = 'rgba(255,255,255,.8)'; g.fillRect(0, 0, W, H);
+      g.fillStyle = '#2e5339';
+      g.font = `bold ${W * 0.08}px sans-serif`; g.fillText('Der Wind legt sich', W / 2, H * 0.4);
+      g.font = `${W * 0.055}px sans-serif`;
+      g.fillText(`Blumen: ${score}   Rekord: ${best}`, W / 2, H * 0.5);
+      g.fillText('Tippen für neuen Garten', W / 2, H * 0.6);
+    }
+  }
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+</script>
+</body>
+</html>
